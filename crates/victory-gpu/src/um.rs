@@ -594,8 +594,10 @@ fn load() -> Option<Um> {
     // before it, the driver gives vkd3d-proton 16-byte storage buffer
     // descriptors (24 without), vkd3d-proton leaves VK_EXT_descriptor_heap, view
     // heaps stop at 1,000,000, and the translations and pipelines of `warm`
-    // (which makes no device of ours) are not this run's.
-    if vendor == NVIDIA {
+    // (which makes no device of ours) are not this run's. Left alone when this
+    // thread already makes it ([`crate::host::creating`], reached through
+    // [`crate::host::host`]): waiting for it there would never end.
+    if vendor == NVIDIA && !crate::host::creating() {
         let _ = crate::host::host();
     }
     let mut memory: MemoryProperties = unsafe { std::mem::zeroed() };

@@ -705,6 +705,19 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
 
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
+thread_local! {
+    /// Whether this thread runs [`create`] now: [`crate::um::load`] then
+    /// leaves the host alone, rather than deadlocking in [`host`] waiting
+    /// for the initialization it is already doing (the host is coming first
+    /// by construction: its D3D12 device exists by then).
+    static CREATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs [`create`] now (see [`CREATING`]).
+pub(crate) fn creating() -> bool {
+    CREATING.get()
+}
+
 /// The host GPU if it is made already (for what may run while it is made:
 /// `crate::pull::read`).
 pub(crate) fn made_host() -> Option<&'static Host> {
@@ -725,6 +738,14 @@ pub(crate) fn host() -> Option<&'static Host> {
 }
 
 fn create() -> windows::core::Result<Host> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CREATING.set(false);
+        }
+    }
+    let _reset = Reset;
+    CREATING.set(true);
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer only in builds with diagnostics.
