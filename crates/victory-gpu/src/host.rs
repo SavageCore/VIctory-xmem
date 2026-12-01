@@ -907,6 +907,12 @@ fn create() -> windows::core::Result<Host> {
 }
 
 impl Host {
+    /// Whether the host's card is NVIDIA's (whose compiler takes seconds over
+    /// some pipelines every run: its cache data does not keep them).
+    pub(crate) fn nvidia(&self) -> bool {
+        self.adapter_id()[..4] == 0x10de_u32.to_le_bytes()
+    }
+
     /// The driver's version, as the system counts it (0: not known).
     pub(crate) fn adapter_id(&self) -> [u8; 16] {
         let desc = self
@@ -7222,6 +7228,8 @@ impl Meter {
         crate::texture::action_memory::line();
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
+        // (the scripted keys' world clock, `VICTORY_KEYS_WORLD`)
+        crate::frame::scripted_present();
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
@@ -8129,11 +8137,32 @@ fn vram_budget() -> Option<u64> {
     })
 }
 
+/// A ceiling on the card's memory budget everything sized from it works to,
+/// in bytes (`VICTORY_VRAM_BUDGET_MB`; unset or 0: the system's budget as
+/// it is): the texture queue, the card copies of the title's buffers, the
+/// room kept for render targets, the pools. Never under 4096 MB. From
+/// victory-linux-nvidia (dfmbrollins), after skornuta's low-memory preset.
+fn vram_cap() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let mb = std::env::var("VICTORY_VRAM_BUDGET_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if mb == 0 {
+            return u64::MAX;
+        }
+        let mb = mb.max(4096);
+        tracing::info!("the card's memory budget is held at {mb} MB at most (VICTORY_VRAM_BUDGET_MB)");
+        mb << 20
+    })
+}
+
 impl Host {
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does
-    /// not fit on the card).
+    /// not fit on the card). The budget is [`vram_budget`] if set, at most [`vram_cap`].
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -8169,7 +8198,7 @@ impl Host {
             self.log_video_memory("right after that change");
         }
         Some([
-            vram_budget().unwrap_or(own.Budget),
+            vram_budget().unwrap_or(own.Budget).min(vram_cap()),
             own.CurrentUsage,
             shared.Budget,
             shared.CurrentUsage,

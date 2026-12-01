@@ -339,7 +339,7 @@ fn parse_keybinds(spec: &str) -> Vec<(u8, Bind)> {
 static EXTRA_BINDS: LazyLock<Vec<(u8, Bind)>> =
     LazyLock::new(|| parse_keybinds(&std::env::var("VICTORY_KEYBINDS").unwrap_or_default()));
 
-/// GTA V / VI PC-style desktop keyboard mapping (`VICTORY_PC_CONTROLS=1`).
+/// PC-style desktop keyboard mapping (`VICTORY_PC_CONTROLS=1`).
 /// `F` (auto) / `F5` (manual) toggles On-Foot <-> Driving (when driving,
 /// `W`/`S` are pedals and `Space` is handbrake `RB`).
 #[cfg(any(windows, test))]
@@ -1782,8 +1782,10 @@ mod host {
             if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
                 // A scripted run with no pad gets a host pad in slot 0: the
                 // title's account screen does not take the stand-in's A.
-                #[cfg(feature = "diagnostics")]
-                if slot == 0 && std::env::var_os("VICTORY_KEYS").is_some() {
+                if slot == 0
+                    && (std::env::var_os("VICTORY_KEYS").is_some()
+                        || std::env::var_os("VICTORY_KEYS_WORLD").is_some())
+                {
                     let mut pad = convert(&state.Gamepad);
                     for vk in scripted() {
                         if let Some(&(_, button)) =
@@ -1839,7 +1841,6 @@ mod host {
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
             // to the pad (the title's start screen) saw nothing.
-            #[cfg(feature = "diagnostics")]
             if slot == 0 {
                 for vk in scripted() {
                     if let Some(&(_, button)) =
@@ -1853,10 +1854,7 @@ mod host {
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
-            #[cfg(feature = "diagnostics")]
             let mut down = scripted();
-            #[cfg(not(feature = "diagnostics"))]
-            let mut down = Vec::new();
             if focused() {
                 // Left/right modifier keys only, as devices report them; no
                 // mouse buttons (below 0x08).
@@ -1870,7 +1868,7 @@ mod host {
             down.into_iter()
                 .map(|vk| KeyState {
                     // Ensure extended navigation keys (Arrow/Insert/Delete/Home/End/PgUp/PgDn)
-                    // carry the 0xE000 prefix RAGE's keyboard mapper expects.
+                    // carry the 0xE000 prefix the title's keyboard mapper expects.
                     scan_code: {
                         // SAFETY: plain query.
                         let sc = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
@@ -2022,7 +2020,10 @@ mod host {
     /// time), with or without focus. A key is a
     /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
-    #[cfg(feature = "diagnostics")]
+    /// `VICTORY_KEYS_WORLD`: the same, timed from the world's first frames
+    /// (`VICTORY_KEYS_WORLD_DRAWS=<least>:<most>` draws a frame), for a
+    /// playthrough that runs the same way every time. In release builds too:
+    /// unset, nothing is pressed.
     fn scripted() -> Vec<u8> {
         type Keys = Vec<(Duration, Duration, u8)>;
         fn parse(name: &str) -> Keys {

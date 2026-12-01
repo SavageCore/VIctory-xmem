@@ -1163,7 +1163,6 @@ pub(crate) fn present_begins() {
 
 /// A frame was presented.
 pub(crate) fn presented() {
-    crate::frame::scripted_present();
     add(C::Frames, 1);
     PRESENTED_AT.store(now_us(), Relaxed);
     RECORDED_SINCE.store(false, Relaxed);

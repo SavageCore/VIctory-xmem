@@ -950,6 +950,31 @@ pub(crate) fn allocation_info(
     info
 }
 
+/// The most blocks of textures there are (`VICTORY_TEXTURE_POOL_MB`, 0: no
+/// limit; on NVIDIA 1,536 MB by default, elsewhere none).
+///
+/// On a 12 GB NVIDIA card the pool grew to 58-60 blocks while the world
+/// loaded, and some 1.8 GB of them stayed holes between textures still in use:
+/// no block was ever given back. The card stayed full, and NVIDIA's driver
+/// moved memory the card writes every frame out to RAM when it needed more
+/// (2-7 GB/s over PCIe, 16 frames a second down to 5-7, RTX 4070, driver 615).
+fn texture_blocks_most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let nvidia = crate::host::host().is_some_and(|h| h.nvidia());
+        let mb = std::env::var("VICTORY_TEXTURE_POOL_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(if nvidia { 1536 } else { 0 });
+        if mb == 0 {
+            return u64::MAX;
+        }
+        let most = (mb << 20).div_ceil(BLOCK);
+        tracing::info!("texture blocks: at most {most} ({mb} MB; VICTORY_TEXTURE_POOL_MB)");
+        most
+    })
+}
+
 pub(crate) unsafe fn texture_with_growth(
     device: &ID3D12Device,
     desc: *const D3D12_RESOURCE_DESC,
@@ -971,6 +996,10 @@ pub(crate) unsafe fn texture_with_growth(
         return None;
     }
     let mut dropped = Vec::new();
+    // Past [`texture_blocks_most`] a texture is an allocation of its own:
+    // the pool's blocks come back only when every piece has gone, and that
+    // one comes back when it goes.
+    let grow = grow && (lock(&TEXTURES).blocks() as u64) < texture_blocks_most();
     let taken = lock(&TEXTURES).take_piece(
         info.SizeInBytes,
         info.Alignment.max(1),

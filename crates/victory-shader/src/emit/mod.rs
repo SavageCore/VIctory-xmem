@@ -265,6 +265,17 @@ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
 /// The build of the translator: a hash of this crate's sources (`build.rs`).
 pub const SOURCE: &str = env!("VICTORY_SHADER_SOURCE_HASH");
 
+/// Whether the two host waves of a console wave in a group of several console waves may meet
+/// each other alone, through a counter in LDS (`lower::LowerCtx::half_meet`), for the programs
+/// no other form takes (`VICTORY_PAIR_MEET=0`: they keep 64-lane waves, which a host of
+/// 32-lane waves refuses). With the whole group, console waves that branch apart would wait
+/// for each other at barriers they never share. (dfmbrollins/victory-linux-nvidia.)
+/// Not part of the cache key: with it changed, clear the shader cache.
+pub fn pair_meetings() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PAIR_MEET").is_none_or(|v| v != "0"))
+}
+
 /// `VICTORY_SHADER_OPT`'s value; every pass when it is unset or
 /// unreadable. Pure, for testing.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
@@ -716,6 +727,25 @@ pub(crate) fn emit(
                 return local.map(|(shader, _)| shader);
             }
         }
+        // Last of all, for a group of more than one host wave that no other form took: the
+        // per-lane branches taken wave-wide ([`widen`]), each console wave's two host waves
+        // meeting only each other, with a bounded wait ([`pair_meetings`]): exact, and no
+        // group barrier inside a branch that could hang the card (which the group-barrier form
+        // of this did, runs 121-124). Otherwise the program keeps 64-lane waves, which the
+        // host refuses.
+        let several = matches!(native.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() > 32);
+        if several && pair_meetings() {
+            for base in [forms[1].1.as_ref().map(|f| &f.0), forms[0].1.as_ref().map(|f| &f.0), Some(p)]
+                .into_iter()
+                .flatten()
+            {
+                let again = lower::with_pair_meetings(|| widen(c, native, base, why));
+                report("wave-wide branches, pair barriers", &again);
+                if done(&again) {
+                    return again.map(|(shader, _)| shader);
+                }
+            }
+        }
     }
     // SCC of a mask operation joined with a scalar test behind a per-lane skip (the 32-lane
     // trace programs): right once the wave takes that skip together ([`widen`]; the
@@ -771,6 +801,9 @@ fn widen(
         // (a program whose waves are the host's meets no one: no barrier, any group)
         crate::native::StageIo::Cs(_) if !(native.wave64 && lower::host_max_wave() == 32) => {}
         crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
+        // several console waves: each wave's two host waves meet only each other
+        // (`pair_meetings`), so waves that decide differently wait for no one
+        crate::native::StageIo::Cs(_) if pair_meetings() && lower::pair_meetings_on() => {}
         crate::native::StageIo::Cs(cs) => {
             if why {
                 eprintln!("WAVE64-WIDE not tried: thread groups of {:?}", cs.threads);

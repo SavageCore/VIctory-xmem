@@ -638,8 +638,44 @@ pub(crate) fn making() -> u64 {
 #[cfg(all(windows, feature = "diagnostics"))]
 static DROPS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
+/// Programs left out of every frame by the hashes of their shaders
+/// (`VICTORY_LEAVE_OUT=<hash>,...`; set empty, none). By default on NVIDIA the
+/// two decal-heap defragmenters (`CS_DefragHeap_ComputeRelocations` of
+/// `vfx_triangleClip` and `vfx_proj_decal_trail`): 15-21 ms of the card's time
+/// a frame there (RTX 4070, `VICTORY_RT_STAMPS`), for heaps that do without
+/// being compacted. The other NVIDIA forks leave them out too (VIctory-NVIDIA,
+/// victory-linux-nvidia: "no decal smears"); before their wave64 programs
+/// translated for NVIDIA they never ran there.
+#[cfg(windows)]
+fn left_out_hashes() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        let value = std::env::var("VICTORY_LEAVE_OUT").unwrap_or_else(|_| {
+            if crate::host::host().is_some_and(|h| h.nvidia()) {
+                "02384a60fda6f2d0,22338086ea4c5364".to_owned()
+            } else {
+                String::new()
+            }
+        });
+        let hashes = parse_skip_hashes(&value);
+        if !hashes.is_empty() {
+            tracing::info!(?hashes, "programs left out of every frame (VICTORY_LEAVE_OUT)");
+        }
+        hashes
+    })
+}
+
+/// Whether `this` is a program left out of every frame ([`left_out_hashes`]).
+#[cfg(windows)]
+pub(crate) fn is_left_out(this: This) -> bool {
+    let hashes = left_out_hashes();
+    !hashes.is_empty()
+        && !this.is_null()
+        && pipeline(this).shaders.iter().any(|shader| hashes.contains(&shader.hash))
+}
+
 /// Shader hashes as printed in the pipeline diagnostics.
-#[cfg(all(windows, feature = "diagnostics"))]
+#[cfg(windows)]
 fn parse_skip_hashes(value: &str) -> Vec<String> {
     value
         .split(',')

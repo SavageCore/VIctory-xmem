@@ -15,7 +15,8 @@ if [ -z "${EXE:-}" ]; then
 else
   exe="$EXE"
 fi
-if [ ! -f "$exe" ] || [ ! -f "$VK_DRIVER_FILES" ]; then echo "not built yet: run $root/setup.sh"; exit 1; fi
+if [ "$VICTORY_GPU" = nvidia ]; then driver=$VICTORY_UM_LAYER/libvictory_um.so; else driver=$VK_DRIVER_FILES; fi
+if [ ! -f "$exe" ] || [ ! -f "$driver" ]; then echo "not built yet: run $root/setup.sh"; exit 1; fi
 for dev in /sys/bus/pci/devices/*; do
   if [ "$(cat "$dev/vendor")" = 0x1002 ] && [[ $(cat "$dev/class") = 0x03* ]]; then
     echo on | sudo -n tee "$dev/power/control" >/dev/null 2>&1
@@ -45,6 +46,13 @@ for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then
   export VICTORY_NATIVE_COMPUTE_ONLY=$(win "$root/config/native-compute.txt")
 fi
+# One game (or warm) at a time: two hold the card's memory and its processor
+# window (BAR1) together, and on NVIDIA that ran the driver out of mapping
+# space and hung the whole machine.
+if pgrep -f 'victory\.exe (run|warm)' >/dev/null; then
+  echo "not started: VIctory is running already ($(pgrep -f 'victory\.exe (run|warm)' | head -3 | tr '\n' ' '))"
+  exit 1
+fi
 avail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
 kept=$(sudo -n cat /sys/kernel/debug/ttm/page_pool 2>/dev/null | awk '/^total/{for(i=1;i<NF;i++) if($(i+1)=="of"){print int($i/256); exit}}')
 avail=$((avail+${kept:-0}))
@@ -53,7 +61,8 @@ if (( cap < 2048 )); then
   if [ "$mode" != play ]; then echo "not enough free memory: $avail MiB available"; exit 1; fi
   cap=2048
 fi
-if [ ! -f /proc/self/fd/1 ]; then
+log=
+if [ ! -f /proc/self/fd/1 ] || { [ "$mode" = play ] && [ "${AUTO_ENTER:-0}" = 1 ]; }; then
   log=$state/run/$mode-$(date +%Y%m%d-%H%M%S).log
   ln -sfn "$log" "$state/run/last.log"
   exec > >(tee "$log") 2>&1
@@ -68,10 +77,17 @@ if [ "$mode" = play ] && (( cap < ${WANT_RAM:-12288} )); then
   echo "         Close what holds memory (largest now below), or set KEEP_FREE lower in run.conf."
   ps -eo rss=,comm= --sort=-rss | head -5 | awk '{printf "         %6d MiB  %s\n", $1/1024, $2}'
 fi
+# AUTO_ENTER=1: Enter at the game's account picker once its menu has stayed
+# open a few seconds by its log (`tools/press.py`, X11; the keyboard goes back
+# to the window that had it).
+if [ "$mode" = play ] && [ "${AUTO_ENTER:-0}" = 1 ]; then
+  (python3 "$root/tools/press.py" --log "$log" --wait 7200 --settle "${AUTO_ENTER_AFTER:-3}" Return >/dev/null 2>&1 &)
+fi
 cd "$root"
 case "$mode" in
   shaders) args=(shaders "$(win "$GAME/shaders.rpf")");;
-  warm) args=(warm --used);;
+  warm) args=(warm --used); if [ "${WARM_AGAIN:-0}" = 1 ]; then args+=(--again); fi
+    if [ -n "${WARM_LIMIT:-}" ]; then args+=(--limit "$WARM_LIMIT"); fi;;
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
 exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \

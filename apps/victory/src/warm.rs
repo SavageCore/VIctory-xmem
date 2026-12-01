@@ -12,8 +12,19 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use victory_hle::known_pipelines as known;
 
-/// A pipeline that takes longer is taken for one the compiler hangs on.
-const LONGEST: Duration = Duration::from_secs(45);
+/// A pipeline that takes longer is taken for one the compiler hangs on
+/// (`VICTORY_WARM_LONGEST_S`, 45: NVIDIA's compiler takes over a minute for
+/// a few ray-traced shadow programs).
+fn longest() -> Duration {
+    static S: OnceLock<u64> = OnceLock::new();
+    Duration::from_secs(*S.get_or_init(|| {
+        std::env::var("VICTORY_WARM_LONGEST_S")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&s: &u64| s > 0)
+            .unwrap_or(45)
+    }))
+}
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
@@ -98,7 +109,9 @@ pub fn run(
                 return false;
             }
             if let Some(native) = &native {
-                !native.contains(key)
+                // (`--again`: those on disk too, for a driver whose own cache
+                // lost them: NVIDIA's keeps 1 GB unless told otherwise.)
+                again || !native.contains(key)
             } else {
                 (again || !done.contains(&(stamp(n).as_str(), key)))
                     && (!used || early.contains(key))
@@ -177,6 +190,12 @@ pub fn run(
             }
             if native.is_none() {
                 let _ = writeln!(lock(&done_out), "{} {}", stamp(n), keys[n]);
+            }
+            // One this host refuses (on NVIDIA, a program that needs 64-lane waves
+            // or did not translate for 32): left as the bad ones are, not asked for
+            // again at every start.
+            if !there && native.is_some() {
+                let _ = writeln!(lock(&bad_out), "{} no host pipeline", keys[n]);
             }
         },
         |n, why| {
@@ -502,7 +521,7 @@ fn checkpoint_worker(
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if last.elapsed() >= LONGEST {
+        if last.elapsed() >= longest() {
             // No blocking wait after TerminateProcess: a debugger can hold a
             // faulting thread suspended even during its last instructions.
             if worker.try_wait()?.is_none() {
@@ -510,7 +529,7 @@ fn checkpoint_worker(
             }
             return Ok(Some((
                 made,
-                format!("unresponsive for {} s", LONGEST.as_secs()),
+                format!("unresponsive for {} s", longest().as_secs()),
             )));
         }
     }

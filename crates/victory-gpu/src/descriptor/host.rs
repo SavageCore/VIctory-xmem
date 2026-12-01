@@ -1586,6 +1586,7 @@ const VIEWS: u32 = 1 << 21;
 /// dynamic slots, and the null slot at the end. Ported from the
 /// delacor/VIctory fork's `PORTABLE_VIEWS` fallback, which runs the same
 /// title on a Navi 14 with a 256 MiB BAR that refuses a 2^21-view heap.
+/// The fewest views a host view heap may hold (resource binding tiers 1 and 2).
 const PORTABLE_VIEWS: u32 = 1_000_000;
 
 /// Picks, once, the null slot at the end of every host view heap and tells
@@ -1618,15 +1619,31 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
-        // A host that cannot hold VIEWS (its descriptor allocation fails) may
-        // still hold PORTABLE_VIEWS: on such a host the title's heap fills
+        // A host that cannot hold VIEWS (its descriptor allocation fails) takes
+        // the most that fits, if not all of [`VIEWS`]: on such a host the title's heap fills
         // most of the slots, and a view index past the null slot reads the
         // null slot (never an address past the heap). Checked from the first
         // shader on, before the title makes its heap.
+        // NVIDIA's heaps hold 2^20 descriptors less a reserve (the title's highest slot seen is about
+        // 720,000; `crate::records` sizes its slots to what is left);
+        // a Navi 14 with a 256 MiB BAR takes PORTABLE_VIEWS itself.
         let views = if fits(VIEWS) {
             VIEWS
         } else if fits(PORTABLE_VIEWS) {
-            PORTABLE_VIEWS
+            let (mut lo, mut hi) = (PORTABLE_VIEWS, VIEWS);
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if fits(mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            tracing::warn!(
+                views = lo,
+                "host view heaps are capped below {VIEWS} views: fewer slots for views by record and for the title's own"
+            );
+            lo
         } else {
             crate::host::fail(format_args!(
                 "the host makes no view heap of {PORTABLE_VIEWS} views: the title's view records are read through one"
@@ -1727,7 +1744,13 @@ impl HostHeap {
             }
         } else {
             let size = if raw == 0 { null + 1 } else { 2 * raw };
-            let fitted = if count + extra <= null {
+            // The record slots sit just under the null slot (`set_records`).
+            let reserved = if victory_shader::emit::records() != 0 {
+                crate::records::RESERVED
+            } else {
+                0
+            };
+            let fitted = if count + extra + reserved <= null {
                 count
             } else {
                 // shortcut: descriptors past the host's limit are left out; a title that reaches
@@ -1736,7 +1759,7 @@ impl HostHeap {
                     count,
                     "host view heap capped at {size}; views past it read a null slot"
                 );
-                null - extra
+                null - extra - reserved
             };
             match make(size) {
                 Ok(heap) => (heap, fitted, size),
