@@ -285,7 +285,7 @@ pub(super) fn pipeline(
                     blob.GetBufferSize(),
                 )
             };
-            if data.len() > bytes.len() / 2 && save(&path, name, data).is_ok() {
+            if data.len() > bytes.len() / 2 && save(&path, name, data, !LIVE.get()).is_ok() {
                 RESAVED.fetch_add(1, Ordering::Relaxed);
             }
         }
