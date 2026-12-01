@@ -739,7 +739,7 @@ pub(crate) fn emit(
                 .into_iter()
                 .flatten()
             {
-                let again = lower::with_pair_meetings(|| widen(c, native, base, why));
+                let again = lower::with_pair_meetings(|| widen(c, native, base, &[], why));
                 report("wave-wide branches, pair barriers", &again);
                 if done(&again) {
                     return again.map(|(shader, _)| shader);
